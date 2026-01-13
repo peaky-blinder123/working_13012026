@@ -119,7 +119,7 @@ def mark_with_session(email, attendance_id, stu_id, sess, password, output_log):
 def process_student_fast(student, attendance_id, output_log):
     # LINE A: Stagger the start within a 1.2 second window
     # This leaves ~0.8s for the actual network request to finish under 2s
-    time.sleep(random.uniform(0.05, 0.8))
+    time.sleep(random.uniform(0.2, 0.6))
 
     sess = get_cached_session(student['email'], student['password'])
     if not sess:
@@ -128,7 +128,7 @@ def process_student_fast(student, attendance_id, output_log):
         return
 
     # LINE B: Minimal jitter (50ms to 150ms) to stay fast but avoid perfect sync
-    time.sleep(random.uniform(0.05, 0.15))
+    time.sleep(random.uniform(0.14, 0.22))
 
     mark_with_session(
         student['email'],
@@ -689,9 +689,14 @@ HTML_TEMPLATE = """
             localStorage.setItem('theme', document.body.classList.contains('dark-mode') ? 'dark' : 'light');
         });
         document.getElementById('next-qr-btn').addEventListener('click', () => {
-            document.getElementById('result-box').classList.add('hidden');
-            document.getElementById('start-cam').click();
-        });
+    // 1. Clear summary and logs so the screen is empty for the new scan
+    document.getElementById('summary-section').innerHTML = "Processing...";
+    document.getElementById('raw-logs-section').innerHTML = "";
+    
+    // 2. Hide box and restart camera
+    document.getElementById('result-box').classList.add('hidden');
+    document.getElementById('start-cam').click();
+});
     </script>
 </body>
 </html>
