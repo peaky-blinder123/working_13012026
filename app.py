@@ -79,13 +79,14 @@ def mark_with_session(email, attendance_id, stu_id, sess, password, output_log):
     }
 
     try:
+        # Initial attempt
         r = sess.post(
             "https://student.bennetterp.camu.in/api/Attendance/record-online-attendance",
             json=payload,
             timeout=10
         )
 
-        # fallback on 401
+        # Handle Session Expiry (401 Unauthorized)
         if r.status_code == 401:
             sess = login_with_session(email, password)
             if not sess:
@@ -100,22 +101,34 @@ def mark_with_session(email, attendance_id, stu_id, sess, password, output_log):
                 timeout=10
             )
 
+        # Check if the response body actually indicates SUCCESS
+        # We replace double quotes with single quotes to make string matching consistent
+        response_text = r.text.replace('"', "'")
+        is_marked = r.status_code == 200 and "'code':'SUCCESS'" in response_text
+
         with log_lock:
+            # Add a visual emoji prefix so you can quickly see success in the logs
+            prefix = "✅" if is_marked else "⚠️"
             output_log.append(
-                f"📊 [{email}] Status: {r.status_code} | Body: {r.text.strip().replace('"', "'")}"
+                f"{prefix} [{email}] Status: {r.status_code} | Body: {r.text.strip().replace('"', "'")}"
             )
 
     except Exception as e:
         with log_lock:
             output_log.append(f"❌ [{email}] Failed: {e}")
-
-
 def process_student_fast(student, attendance_id, output_log):
+    # LINE A: Stagger the start within a 1.2 second window
+    # This leaves ~0.8s for the actual network request to finish under 2s
+    time.sleep(random.uniform(0.05, 0.8))
+
     sess = get_cached_session(student['email'], student['password'])
     if not sess:
         with log_lock:
             output_log.append(f"❌ [{student['email']}] Login failed")
         return
+
+    # LINE B: Minimal jitter (50ms to 150ms) to stay fast but avoid perfect sync
+    time.sleep(random.uniform(0.05, 0.15))
 
     mark_with_session(
         student['email'],
@@ -150,28 +163,51 @@ def index():
 @app.route('/pre-login', methods=['POST'])
 def pre_login_endpoint():
     students = request.json.get('students', [])
-    results = []
+    results = []  # <--- MUST initialize this list here
 
     def worker(s):
-        sess = login_with_session(s['email'], s['password'])
-        if sess:
-            with cache_lock:
-                SESSION_CACHE[s['email']] = {"session": sess, "ts": time.time()}
-            results.append({"email": s['email'], "status": "Ready", "cookie": "SESSION_OK"})
-        else:
-            results.append({"email": s['email'], "status": "Failed", "cookie": None})
+            # NEW: Stagger the start of logins (0.05s to 1.2s)
+            # This prevents 15 login requests from hitting the server at the exact same millisecond.
+            time.sleep(random.uniform(0.05, 1.2))
 
+            # 1. Clear any existing session to ensure a fresh start
+            with cache_lock:
+                SESSION_CACHE.pop(s['email'], None)
+
+            # 2. Attempt a fresh login
+            sess = login_with_session(s['email'], s['password'])
+            
+            if sess:
+                # 3. Store the new session
+                with cache_lock:
+                    SESSION_CACHE[s['email']] = {"session": sess, "ts": time.time()}
+                
+                # 4. Report back success
+                results.append({
+                    "email": s['email'], 
+                    "status": "Ready", 
+                    "cookie": "SESSION_OK"
+                })
+            else:
+                # 5. Report back failure
+                results.append({
+                    "email": s['email'], 
+                    "status": "Failed", 
+                    "cookie": None
+                })
+
+    # Start all login threads simultaneously
     threads = []
     for s in students:
         t = threading.Thread(target=worker, args=(s,))
         t.start()
         threads.append(t)
 
+    # Wait for all logins to finish (approx 2-3 seconds)
     for t in threads:
         t.join()
 
     return jsonify({"results": results})
-
 @app.route('/mark-attendance', methods=['POST'])
 def mark_attendance_endpoint():
     data = request.json
@@ -191,7 +227,8 @@ def mark_attendance_endpoint():
 
     return jsonify({
         "logs": output_log,
-        "table_data": [{"email": s["email"], "status": "Done"} for s in data.get("students", [])]
+        # Change this line:
+        "table_data": [{"email": s["email"], "status": "Success" if "'code':'SUCCESS'" in output_log[-1] else "Failed"} for s in data.get("students", [])]
     })
 
 # =========================
